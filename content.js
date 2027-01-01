@@ -17,7 +17,7 @@
   const MEDIA = 'img, svg, canvas, video, iframe';
   const READ_LINE = 0.3; // marks land 30% down the screen
 
-  let marks = []; // oldest first: { id, parent, title, label, anchor, spot, at, visited }. Only the user removes them.
+  let marks = []; // oldest first: { id, parent, name, title, label, anchor, spot, at, visited }. Only the user removes them.
   let undecided = new Set(); // ids of marks carried over from a new chat, until we know they belong to this one
   let lastVisited = null; // id of the mark you were last taken to
   let path = location.pathname;
@@ -88,7 +88,7 @@
     const visit = (parent, depth) => {
       for (const m of marks) {
         if ((open.has(m.parent) ? m.parent : null) !== parent) continue;
-        rows.push({ id: m.id, title: m.title, label: m.label, depth, visited: !!m.visited });
+        rows.push({ id: m.id, name: m.name, title: m.title, label: m.label, depth, visited: !!m.visited });
         visit(m.id, depth + 1);
       }
     };
@@ -140,7 +140,7 @@
     ui.place(innerWidth - box.right + Math.max(scrollbar, 12) + 2);
     if (!marks.length || el.scrollHeight - el.clientHeight < 40) return ui.rail(null);
     const ticks = marks
-      .map((m) => ({ id: m.id, label: m.label, visited: !!m.visited, at: depthOf(m, el) }))
+      .map((m) => ({ id: m.id, label: m.name || m.label, visited: !!m.visited, at: depthOf(m, el) }))
       .filter((t) => t.at >= 0);
     ui.rail({ top: Math.max(box.top + 12, 100), bottom: box.bottom - 24, ticks });
     ui.view(...viewOf(el));
@@ -775,6 +775,14 @@
     return () => { write(chat.key, chat.marks); if (chat.name) write(`bt-chat:${chat.key}`, chat.name); };
   }
 
+  /** Your own name for a mark, here or in another chat. An empty one brings its title back. */
+  function rename(chat, id, name) {
+    const named = (list) => list.map((m) => (m.id === id ? { ...m, name: name || undefined } : m));
+    if (chat) return write(chat.key, named(saved.get(chat.key) || []));
+    marks = named(marks);
+    commit();
+  }
+
   let going = null; // the Back still on its way: { putBack }
   async function goBack() {
     const mark = nextBack();
@@ -829,6 +837,7 @@
     back: goBack,
     go: goTo,
     open: openAt,
+    rename,
     removeFrom: (chat, id) => ui.toast('Mark removed.', { label: 'Undo', run: removeFrom(chat, id) }),
     tab: (all) => { allTab = all; drawList(); },
     remove: (id) => ui.toast('Mark removed.', { label: 'Undo', run: removeMark(id) }),

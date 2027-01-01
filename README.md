@@ -1,6 +1,6 @@
 # Backtrack for AI chats
 
-Bookmarks for your AI chats. Save any line in a long conversation, ask your follow-up questions, then jump straight back to where you left off. Works on ChatGPT, Claude and Gemini.
+Backtrack is a free Chrome extension that adds bookmarks to your ChatGPT, Claude and Gemini chats. When you're reading a long answer and something raises a question, mark that line, ask your follow-up, and then jump straight back to where you left off with one click instead of scrolling to find it. You can mark as many lines as you like, give them your own names, search them, and open any of them from one list that covers all your chats on all three sites. Your marks stay in your browser, and nothing is sent anywhere.
 
 ## Install (Chrome, Edge, Brave, Arc)
 
@@ -24,6 +24,7 @@ Bookmarks for your AI chats. Save any line in a long conversation, ask your foll
 | **All chats** in that list | Shows your marks from every chat, on all three sites. Click one to open its chat at that line; Cmd/Ctrl-click opens it in a new tab |
 | Type in **Search your marks** | Finds marks by chat name, section title or text |
 | Click a mark in the list, or its marker beside the scrollbar | Goes there |
+| Click the pencil next to a mark | Gives it your own name. Enter saves, Esc cancels, and clearing the name brings the original title back |
 | Click ✕ next to a mark, or **Clear all** | Removes it. Marks are never removed any other way |
 
 A solid marker is a mark you haven't gone back to yet; a hollow one is a mark you have. The buttons beside paragraphs hide when the window is too narrow to fit them. In a chat without marks, a small **All chats** button opens the list.

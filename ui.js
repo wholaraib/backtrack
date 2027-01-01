@@ -54,9 +54,9 @@ Backtrack.createUI = (on) => {
     .tabs button:hover { color: var(--fg); }
     .tabs button[aria-pressed="true"] { color: var(--fg); font-weight: 600; border-bottom-color: var(--amber); }
     .search { padding: 8px 8px 2px; }
-    .search input { width: 100%; font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; outline: 0; }
-    .search input:focus { border-color: var(--amber); }
-    .search input::placeholder { color: var(--dim); opacity: 1; }
+    input { width: 100%; min-width: 0; font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; outline: 0; }
+    input:focus { border-color: var(--amber); }
+    input::placeholder { color: var(--dim); opacity: 1; }
 
     .list { list-style: none; padding: 4px; max-height: min(50vh, 420px); overflow-y: auto; }
     .chat { display: flex; gap: 8px; align-items: baseline; padding: 9px 8px 2px; }
@@ -75,7 +75,12 @@ Backtrack.createUI = (on) => {
     .title + .text { display: block; font-size: 12px; color: var(--dim); }
     .text:only-child { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
     .done { flex: none; padding: 6px 10px; color: var(--dim); border-radius: 8px; }
-    .done:hover { color: var(--fg); }
+    .done:hover, .rename:hover { color: var(--fg); }
+    .rename { flex: none; width: 0; height: 28px; padding: 0; overflow: hidden; display: grid; place-items: center; color: var(--dim); border-radius: 8px; }
+    .rename .icon { width: 15px; height: 15px; }
+    .row:hover .rename, .rename:focus-visible { width: 26px; }
+    .editor { flex: 1; min-width: 0; display: flex; gap: 10px; align-items: center; padding: 6px 4px 6px 8px; }
+    .editor .dot { margin: 0; }
 
     .rail { position: fixed; z-index: 2147483646; right: var(--edge, 14px); width: 20px; pointer-events: none; }
     .rail::before { content: ""; position: absolute; left: 9px; top: 0; bottom: 0; width: 2px; background: var(--line); }
@@ -171,17 +176,44 @@ Backtrack.createUI = (on) => {
 
   let toastTimer;
   let state = { rows: [], chats: [] };
+  let editing = null; // { id, input } while a mark is being renamed
 
-  const row = (mark, go, remove) =>
+  const row = (mark, go, remove, chat) =>
     h('li', { class: `row${mark.visited ? ' visited' : ''}`, style: `padding-left: ${Math.min(mark.depth || 0, 6) * 18}px` }, go,
+      h('button', { class: 'rename', title: 'Rename mark', 'aria-label': 'Rename mark', onclick: (e) => edit(mark, go, e.currentTarget, chat) },
+        icon('M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z')),
       h('button', { class: 'done', title: 'Remove mark', 'aria-label': 'Remove mark', onclick: remove }, '✕'));
-  const words = ({ title, label }) => [h('span', { class: 'dot' }),
-    h('span', { class: 'cut' }, ...(title ? [h('span', { class: 'title cut' }, title)] : []), h('span', { class: 'text cut' }, label))];
+  /** Swap a mark's text for a box to name it. Enter or clicking away saves, Esc cancels. */
+  function edit(mark, go, pencil, chat) {
+    const input = h('input', { type: 'text', maxlength: '80', 'aria-label': 'Name for this mark', placeholder: mark.title || mark.label });
+    input.value = mark.name || mark.title || '';
+    const finish = (save) => {
+      if (editing?.input !== input) return;
+      editing = null;
+      const name = input.value.replace(/\s+/g, ' ').trim();
+      const same = name === (mark.name || '') || (!mark.name && name === mark.title);
+      if (save && !same) on.rename(chat, mark.id, name === mark.title ? '' : name);
+      draw();
+    };
+    input.addEventListener('blur', () => finish(true));
+    input.addEventListener('keydown', (e) => {
+      if (e.isComposing) return; // Enter is still choosing a character
+      if (e.key === 'Enter') finish(true);
+      if (e.key === 'Escape') finish(false);
+    });
+    editing = { id: mark.id, input };
+    pencil.remove();
+    go.replaceWith(h('div', { class: 'editor' }, h('span', { class: 'dot' }), input));
+    input.focus();
+    input.select();
+  }
+  const words = ({ name, title, label }) => [h('span', { class: 'dot' }),
+    h('span', { class: 'cut' }, ...(name || title ? [h('span', { class: 'title cut' }, name || title)] : []), h('span', { class: 'text cut' }, label))];
   const rowHere = (m) => row(m, h('button', { class: 'go', title: m.label, onclick: () => on.go(m.id) }, ...words(m)), () => on.remove(m.id));
   const rowThere = (chat, m) => {
     const open = (e) => on.open(chat, m.id, e);
     return row({ ...m, depth: 0 }, h('a', { class: 'go', title: m.label, href: chat.url, onclick: open, onauxclick: open }, ...words(m)),
-      () => on.removeFrom(chat, m.id));
+      () => on.removeFrom(chat, m.id), chat);
   };
 
   function dayOf(at) {
@@ -205,12 +237,15 @@ Backtrack.createUI = (on) => {
     clear.hidden = every;
     hereTab.setAttribute('aria-pressed', !every);
     allTab.setAttribute('aria-pressed', every);
-    backText.textContent = `Back to ${next?.label ?? ''}`;
+    backText.textContent = `Back to ${next?.name || next?.label || ''}`;
     count.classList.toggle('mini', !mine);
     count.setAttribute('aria-expanded', !!open);
     count.setAttribute('aria-label', mine ? `${rows.length} marks` : 'Marks from all chats');
     if (mine) count.textContent = `${rows.length} ${open ? '▴' : '▾'}`;
     else count.replaceChildren(icon('M18 7v14l-6-4-6 4V7a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4z'), `All chats ${open ? '▴' : '▾'}`);
+    // Don't pull the box away while a name is being typed; the list is redrawn when that's done.
+    if (editing && open && [...rows, ...chats.flatMap((c) => c.marks)].some((m) => m.id === editing.id)) return;
+    editing = null;
     if (!open) query.value = '';
     if (!open && every) { list.replaceChildren(); return; }
 
@@ -220,12 +255,12 @@ Backtrack.createUI = (on) => {
     let found = 0;
     let inChats = 0;
     if (!every) {
-      const shown = rows.filter((m) => hit(m.title, m.label));
+      const shown = rows.filter((m) => hit(m.name, m.title, m.label));
       found = shown.length;
       items.push(...shown.map((m) => rowHere(wanted.length ? { ...m, depth: 0 } : m)));
     } else {
       for (const chat of chats) {
-        const shown = chat.marks.filter((m) => hit(chat.name, chat.site, m.title, m.label));
+        const shown = chat.marks.filter((m) => hit(chat.name, chat.site, m.name, m.title, m.label));
         if (!shown.length) continue;
         found += shown.length;
         inChats++;
@@ -293,10 +328,12 @@ Backtrack.createUI = (on) => {
       for (const { id, label, visited, at } of data.ticks.toSorted((a, b) => a.at - b.at)) {
         let el = ticks.get(id);
         if (!el) {
-          el = h('button', { 'aria-label': `Go to: ${label}`, onclick: () => on.go(id) }, h('span', { class: 'tip cut' }, label));
+          el = h('button', { onclick: () => on.go(id) }, h('span', { class: 'tip cut' }));
           ticks.set(id, el);
           rail.append(el);
         }
+        el.setAttribute('aria-label', `Go to: ${label}`);
+        el.firstChild.textContent = label;
         el.className = `tick${visited ? ' visited' : ''}`;
         last = Math.max(Math.min(at, 1) * height, last + 8); // keep neighbours apart
         el.style.top = `${last}px`;
@@ -309,7 +346,7 @@ Backtrack.createUI = (on) => {
     },
 
     /**
-     * rows: this chat's marks, [{ id, title, label, depth, visited }] in tree order. next: the mark "Back" goes to.
+     * rows: this chat's marks, [{ id, name, title, label, depth, visited }] in tree order. next: the mark "Back" goes to.
      * chats: every chat with marks, [{ key, name, site, url, at, marks, here }]. all: show those instead of rows.
      */
     render(now) { state = now; draw(); },

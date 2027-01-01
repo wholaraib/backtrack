@@ -4,10 +4,12 @@
 
   // Only used to draw nesting. If a site renames these, marks and "Back" still work; the list is just flat.
   const USER_MESSAGE =
-    '[data-message-role="user"], [data-message-author-role="user"], [data-testid="user-message"], user-query';
+    '[data-message-role="user"], [data-message-author-role="user"], [data-testid="user-message"], [data-cds="UserMessage"], user-query';
   const REPLY = '[data-message-role="assistant"], [data-message-author-role="assistant"], [data-is-streaming], model-response';
   // Wrappers that usually stay in the page after a long chat unloads the message inside them.
   const TURN = ['data-turn-id', 'data-message-id', 'data-testid', 'id'];
+  // Claude gives messages no id, but labels each one "Message 5 of 34".
+  const NUMBERED = '[role="article"][aria-label], article[aria-label]';
   const CONVERSATION = /\/(?:c|chat|app|gem\/[\w-]+)\/[\w-]{8,}/;
   const BLOCK = 'p, li, pre, blockquote, td, th, h1, h2, h3, h4, h5, h6';
   const MEDIA = 'img, svg, canvas, video, iframe';
@@ -110,7 +112,7 @@
           ranges.set(m.id, r);
           const old = m.spot;
           m.spot = spotOf(r);
-          moved ||= String(old?.turns) !== String(m.spot.turns) || m.title === undefined;
+          moved ||= String(old?.turns) !== String(m.spot.turns) || old?.no !== m.spot.no || m.title === undefined;
           if (m.title === undefined) m.title = titleOf(r);
         } else ranges.delete(m.id);
       }
@@ -175,8 +177,19 @@
   /** When its text leaves the page, a range stays "connected" but collapses onto what's left. */
   const isLive = (range) => !!range && !range.collapsed && range.startContainer.isConnected;
 
+  /** "Message 5 of 34" -> { no: 5, total: 34 }. Any language will do: the smaller number is the position. */
+  function numberOf(n) {
+    const found = n.matches(NUMBERED) && n.getAttribute('aria-label').match(/\d+/g);
+    if (found?.length !== 2) return null;
+    const [no, total] = found.map(Number).sort((a, b) => a - b);
+    return no > 0 ? { no, total } : null;
+  }
+  const numbered = (root = document) =>
+    [...root.querySelectorAll(NUMBERED)].map((n) => ({ n, ...numberOf(n) })).filter((m) => m.no);
+
   /** Does this hold several messages, rather than being one or part of one? */
   const isWholeChat = (n) => {
+    if (numbered(n).length > 1) return true;
     const questions = n.querySelectorAll(USER_MESSAGE).length;
     return questions > 1 || (questions === 1 && !!n.querySelector(REPLY));
   };
@@ -187,6 +200,7 @@
     for (let n = parentElement(node); n && n !== scroller && n !== document.body; n = n.parentElement) {
       if (isWholeChat(n)) break;
       list.push(n);
+      if (numberOf(n)) break; // that's the whole message
     }
     return list;
   }
@@ -198,6 +212,7 @@
       for (const n of wrappers) {
         const value = n.getAttribute(attr);
         if (!value || value.length < 6 || /^(radix|[:_]r)/.test(value)) continue; // those change on every load
+        if (!/\d/.test(value)) continue; // "user-message" says what it is, not which one
         const selector = `[${attr}="${CSS.escape(value)}"]`;
         if (document.querySelector(selector) === n) list.push(selector);
       }
@@ -215,14 +230,22 @@
     const wrappers = wrappersOf(range.startContainer, el);
     const turns = selectorsOf(wrappers);
     const spot = { top, part: top / el.scrollHeight, turns };
+    const number = wrappers.length && numberOf(wrappers.at(-1));
+    if (number) spot.no = number.no;
     const message = messageOf({ spot })?.getBoundingClientRect();
     if (message?.height) spot.inside = (range.getBoundingClientRect().top - message.top) / message.height;
     return spot;
   }
-  const turnsOf = (spot) => spot?.turns || (spot?.turn ? [spot.turn] : []); // `turn` is from 1.0.2
-  /** The element holding a mark's message, if it's on the page. It may be empty while unloaded. */
+  const turnsOf = (spot) =>
+    (spot?.turns || (spot?.turn ? [spot.turn] : [])).filter((s) => /\d/.test(s)); // older versions saved shared names too
+  const messageById = (mark) =>
+    turnsOf(mark.spot).map((s) => document.querySelector(s)).find((n) => n && !isWholeChat(n)) || null;
+  /**
+   * The element holding a mark's message, if it's on the page. It may be empty while unloaded.
+   * An id is certain; a number is a very good guess, since editing an earlier message can shift it.
+   */
   function messageOf(mark) {
-    return turnsOf(mark.spot).map((t) => document.querySelector(t)).find((n) => n && !isWholeChat(n)) || null;
+    return messageById(mark) || (mark.spot?.no && numbered().find((m) => m.no === mark.spot.no)?.n) || null;
   }
   const find = (mark, index) => A.locate(mark.anchor, index, { loose: true, within: messageOf(mark) });
 
@@ -232,6 +255,7 @@
     return marks.findLast((m) => {
       if (m.visited) return false; // you came back from that detour, so it's over
       const r = ranges.get(m.id);
+      if (!r && m.spot?.no && spot.no) return m.spot.no < spot.no;
       if (!r) return !!m.spot && m.spot.top < spot.top && !turnsOf(m.spot).some((t) => spot.turns.includes(t));
       return questions.some((q) => r.comparePoint(q, 0) > 0 && range.comparePoint(q, 0) < 0);
     })?.id ?? null;
@@ -337,12 +361,15 @@
     for (let y = 0.4; y < 0.7 && !seen.length; y += 0.03) {
       const n = document.elementFromPoint(box.left + box.width / 2, innerHeight * y);
       if (n && n !== el && el.contains(n)) {
-        seen = wrappersOf(n, el).map((w) => ({ n: w, at: w.getBoundingClientRect().top, selector: selectorsOf([w])[0] }));
+        seen = wrappersOf(n, el).map((w) => ({ n: w, at: w.getBoundingClientRect().top, selector: selectorsOf([w])[0], no: numberOf(w)?.no }));
       }
     }
+    const message = seen.find((s) => s.no);
     return async (me) => {
+      if (message && !seen.some((s) => s.n.isConnected)) await goToNumber(message.no, me, el);
       for (let i = 0, still = 0; i < 30 && still < 4 && me === trip; i++) {
         for (const s of seen) if (!s.n.isConnected && s.selector) s.n = document.querySelector(s.selector) || s.n;
+        if (message && !message.n.isConnected) message.n = numbered().find((m) => m.no === message.no)?.n || message.n;
         const s = seen.find((x) => x.n.isConnected);
         // Not on the page: get close, and it should load.
         if (!s && (atEnd || i % 10 === 0)) scrollTo(el, atEnd ? el.scrollHeight : part * el.scrollHeight);
@@ -424,31 +451,73 @@
     return gaps;
   }
 
+  /** Hold a mark's message at the reading line until its text appears. */
+  function waitInMessage(mark, me, el) {
+    const aim = () => {
+      // Messages loading above push this one away, so keep pulling it back.
+      const message = messageOf(mark);
+      if (!message) return;
+      const r = message.getBoundingClientRect();
+      const off = r.top + r.height * (mark.spot.inside || 0) - innerHeight * READ_LINE;
+      if (Math.abs(off) > 3) scrollTo(el, el.scrollTop + off);
+    };
+    aim();
+    const loading = () => messageOf(mark)?.textContent.trim() === '';
+    return waitFor(mark, me, el, { quiet: 400, max: 3000, aim, loading });
+  }
+
   /**
-   * Long chats unload messages that are off screen. If the mark's message still has its place on the
-   * page, go there and nowhere else. If not, try the unloaded places, nearest first, each one once.
+   * Where a site numbers its messages and removes the far ones, the numbers still on the page say
+   * which way to go and about how far. Each step lands closer. True once the message is on the page.
+   */
+  async function goToNumber(no, me, el) {
+    const giveUp = Date.now() + 8000;
+    for (let stuck = 0; stuck < 3 && Date.now() < giveUp && me === trip;) {
+      const list = numbered();
+      if (!list.length) return false;
+      if (list.some((m) => m.no === no)) return true;
+      const base = el.scrollTop - boxOf(el).top; // from a place on screen to a distance down the chat
+      const last = list.findLast((m) => m.no < no);
+      const next = list.find((m) => m.no > no);
+      const before = last ? { no: last.no, at: last.n.getBoundingClientRect().bottom + base } : { no: 0, at: 0 };
+      const after = next ? { no: next.no, at: next.n.getBoundingClientRect().top + base }
+        : { no: Math.max(list[0].total, no) + 1, at: el.scrollHeight };
+      const share = (no - before.no - 0.5) / (after.no - before.no - 1);
+      scrollTo(el, before.at + (after.at - before.at) * share - el.clientHeight / 2);
+      const shown = () => numbered().map((m) => m.no).join();
+      const was = list.map((m) => m.no).join();
+      const start = Date.now();
+      while (shown() === was && Date.now() - start < 500 && me === trip) await sleep(16);
+      stuck = shown() === was ? stuck + 1 : 0;
+      await sleep(16);
+    }
+    return false;
+  }
+
+  /**
+   * Long chats unload messages that are off screen. Go to the mark's message if we can tell which it
+   * is. If not, or if the text isn't there after all, try the unloaded places, nearest first.
    */
   async function hunt(mark, me) {
     const el = chatScroller();
     const goHome = keepPlace(el);
     const { spot } = mark;
 
-    const message = messageOf(mark);
-    if (message) {
-      // Messages loading above push this one away, so keep pulling it back.
-      const aim = () => {
-        if (!message.isConnected) return;
-        const r = message.getBoundingClientRect();
-        const off = r.top + r.height * (spot.inside || 0) - innerHeight * READ_LINE;
-        if (Math.abs(off) > 3) scrollTo(el, el.scrollTop + off);
-      };
-      aim();
-      return waitFor(mark, me, el, { quiet: 400, max: 3000, aim, loading: () => !message.textContent.trim() });
+    let giveUp = Date.now() + 15000;
+    for (let tries = 0; tries < 3 && me === trip; tries++) {
+      if (!messageOf(mark) && !(spot?.no && (await goToNumber(spot.no, me, el)))) break;
+      const range = await waitInMessage(mark, me, el);
+      if (range || me !== trip) return range;
+      if (!messageOf(mark)) continue; // it was unloaded again on the way
+      if (messageById(mark)) return null; // certainly the right message, so the text is gone
+      giveUp = Date.now() + 5000; // the numbering may have shifted, so have a quick look around
+      break;
     }
+    if (me !== trip) return null;
 
-    const giveUp = Date.now() + 6000;
     const step = innerHeight * 0.8;
-    const tried = []; // distances down the chat
+    let tried = []; // distances down the chat
+    let height = el.scrollHeight;
     while (Date.now() < giveUp) {
       const base = el.scrollTop - boxOf(el).top; // from a place on screen to a distance down the chat
       const goal = (spot?.part ?? 0.5) * el.scrollHeight;
@@ -465,7 +534,13 @@
           break;
         }
       }
-      if (best === null) break;
+      if (best === null) {
+        // Heights were guesses until messages loaded, so places may have moved since we looked.
+        if (Math.abs(el.scrollHeight - height) < innerHeight) break;
+        height = el.scrollHeight;
+        tried = [];
+        continue;
+      }
       tried.push(best);
       scrollTo(el, best - el.clientHeight / 2);
       const range = await waitFor(mark, me, el, { quiet: 120, max: 1000 });
@@ -509,16 +584,17 @@
     // Most jumps land within a few frames. Only say something if this one is taking a while.
     const slow = setTimeout(() => { if (me === trip) ui.toast('Looking for that spot…', null, 120000); }, 500);
     const near = find(mark);
-    let range = near || (await hunt(mark, me));
+    const range = near || (await hunt(mark, me));
     clearTimeout(slow);
     if (me !== trip) { ui.hideToast(); return false; }
     if (!range) {
       // Says why, without including any of the chat.
       const { text } = A.buildIndex();
-      const message = messageOf(mark);
+      const message = messageById(mark);
       console.info('[Backtrack] mark not found', {
         textOnPage: text.includes(A.strip(mark.anchor.exact)), length: mark.anchor.exact.length,
-        messageOnPage: !!message, messageLoaded: !!message?.textContent.trim(), knownIds: turnsOf(mark.spot).length,
+        messageOnPage: !!message, messageLoaded: !!message?.textContent.trim(),
+        knownIds: turnsOf(mark.spot).length, number: mark.spot?.no, numbersOnPage: numbered().map((m) => m.no).join(),
       });
       ui.toast(message?.textContent.trim() ? "That text has changed. This is the message it was in."
         : message ? "That message hasn't loaded. Try again in a moment."
@@ -534,15 +610,16 @@
    * Show the line at once, then keep it in place while messages around it load and shift, until it
    * has held still for a moment. Calls `landed` as soon as it's showing, so the next jump needn't wait.
    */
-  async function hold(mark, range, me, landed) {
+  async function hold(mark, range, me, landed, retry = true) {
     const wrappers = wrappersOf(range.startContainer, scrollerOf(range.startContainer));
     const start = Date.now();
     let moved = start;
     let flashed = null;
-    while (Date.now() - start < 2000 && Date.now() - moved < 150 && me === trip) { // scrolling cancels: you're in charge again
+    while (Date.now() - start < 3000 && Date.now() - moved < 500 && me === trip) { // scrolling cancels: you're in charge again
       if (!isLive(range)) range = find(mark);
       // If its message just unloaded, head for the wrapper it left behind so that it loads again.
-      const wrapper = range ? null : wrappers.find((n) => n.isConnected);
+      const wrapper = range ? null : wrappers.find((n) => n.isConnected) || messageOf(mark);
+      if (!range && !wrapper) break;
       const rect = range ? range.getClientRects()[0] : wrapper?.getBoundingClientRect();
       if (rect) {
         const off = rect.top - innerHeight * READ_LINE;
@@ -560,7 +637,11 @@
       }
       await sleep(16);
     }
-    if (me === trip && !isLive(range)) ui.toast("Couldn't load that spot. Try again in a moment.");
+    if (me === trip && !isLive(range)) {
+      const again = retry && (await hunt(mark, me));
+      if (again) return hold(mark, again, me, landed, false);
+      if (me === trip) ui.toast("Couldn't load that spot. Try again in a moment.");
+    }
     landed(false); // does nothing if it already landed
   }
 
@@ -725,11 +806,15 @@
     if (e.code === 'KeyB') goBack();
     else if (addMark()) { ui.hidePill(); ui.toast('Marked.', null, 1500); }
   }, true);
+  let lastWheel = 0;
   for (const type of ['wheel', 'touchmove']) {
     window.addEventListener(type, (e) => {
       if (!e.isTrusted) return; // that was letGo
       // Trackpads keep sending wheel events for a moment after you lift off; that isn't a cancel.
-      if (Date.now() - tripStart > 1200) trip++;
+      const now = Date.now();
+      const fresh = now - lastWheel > 200;
+      lastWheel = now;
+      if (fresh || now - tripStart > 1200) trip++;
     }, { capture: true, passive: true });
   }
 

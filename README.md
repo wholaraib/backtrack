@@ -36,3 +36,7 @@ Marks are saved per chat in your browser (`chrome.storage.local`). Nothing is se
 - `page.css`: highlight colours
 
 The only site-specific code is `USER_MESSAGE` and `CONVERSATION` at the top of `content.js`. If nesting goes flat after a site redesign, update `USER_MESSAGE`. If marks stop being saved, update `CONVERSATION`.
+
+## License
+
+[MIT](LICENSE)

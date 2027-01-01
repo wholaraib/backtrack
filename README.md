@@ -1,6 +1,6 @@
 # Backtrack for AI chats
 
-Mark the line where a doubt came up, go ask about it, then jump straight back. Works on chatgpt.com, claude.ai and gemini.google.com.
+Bookmarks for your AI chats. Save any line in a long conversation, ask your follow-up questions, then jump straight back to where you left off. Works on ChatGPT, Claude and Gemini.
 
 ## Install (Chrome, Edge, Brave, Arc)
 
@@ -13,12 +13,18 @@ Mark the line where a doubt came up, go ask about it, then jump straight back. W
 
 | Do this | What happens |
 | --- | --- |
-| Select text, click **Ask about this** | Marks the spot and quotes it in the message box |
+| Hover a paragraph, click the bookmark beside it | Marks that paragraph |
+| Hover a paragraph, click the question bubble | Marks it and writes a question about it in the message box |
 | Select text, click **Mark** (Alt/Option+M) | Marks the spot only |
+| Select text, click **Ask about this** | Marks the spot and writes a question about it: "What is …?" for a short term, "Explain this: …" for anything longer |
 | Alt/Option+M with nothing selected | Marks the paragraph you are reading |
-| **Back** (Alt/Option+B) | Goes to your latest mark. Press again for the one before it |
-| Click a mark in the list | Goes there |
+| **Back to …** (Alt/Option+B) | Goes to the mark it names. Press again for the one before it |
+| **Return**, after going back | Puts you back where you were |
+| Click the number beside **Back** | Opens the list of marks |
+| Click a mark in the list, or its marker beside the scrollbar | Goes there |
 | Click ✕ next to a mark, or **Clear all** | Removes it. Marks are never removed any other way |
+
+A solid marker is a mark you haven't gone back to yet; a hollow one is a mark you have. The buttons beside paragraphs hide when the window is too narrow to fit them.
 
 Marks are saved per chat in your browser (`chrome.storage.local`). Nothing is sent anywhere.
 

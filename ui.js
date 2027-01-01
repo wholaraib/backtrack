@@ -19,37 +19,59 @@ Backtrack.createUI = (on) => {
     button:focus-visible { outline: 2px solid var(--amber); outline-offset: 1px; }
     kbd { font: inherit; font-size: 11px; opacity: .65; white-space: nowrap; }
 
-    .pill, .dock, .toast {
+    .pill, .dock, .toast, .gutter {
       position: fixed; z-index: 2147483647; background: var(--bg);
       border: 1px solid var(--line); box-shadow: 0 4px 16px rgba(0,0,0,.16);
     }
     .pill { display: flex; border-radius: 9px; padding: 3px; gap: 2px; }
     .pill button { padding: 5px 10px; border-radius: 6px; white-space: nowrap; }
     .pill button:hover { background: var(--hover); }
-    .pill .ask { background: var(--amber); color: var(--ink); font-weight: 600; }
-    .pill .ask:hover { background: #ffcb52; }
+    .pill .mark { background: var(--amber); color: var(--ink); font-weight: 600; }
+    .pill .mark:hover { background: #ffcb52; }
 
-    .dock { top: 100px; right: 20px; border-radius: 11px; max-width: calc(100vw - 40px); overflow: hidden; }
-    .dock.open { width: 290px; }
-    .bar { display: flex; padding: 4px; gap: 2px; }
-    .back { flex: 1; text-align: left; padding: 6px 10px; border-radius: 7px; background: var(--amber);
-      color: var(--ink); font-weight: 600; display: flex; gap: 10px; align-items: baseline; justify-content: space-between; }
+    .icon { width: 17px; height: 17px; flex: none; fill: none; stroke: currentColor; stroke-width: 2;
+      stroke-linecap: round; stroke-linejoin: round; }
+    .cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .gutter { display: flex; gap: 2px; padding: 0 8px 0 0; background: none; border: 0; box-shadow: none; }
+    .gutter.tall { flex-direction: column; }
+    .gutter button { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; color: var(--dim); }
+    .gutter button:hover { background: var(--amber); color: var(--ink); }
+
+    .dock { top: 100px; right: calc(var(--edge, 14px) + 28px); border-radius: 12px; width: max-content;
+      max-width: min(240px, calc(100vw - 60px)); overflow: hidden; }
+    .dock.open { width: 290px; max-width: calc(100vw - 60px); }
+    .bar { display: flex; padding: 4px; gap: 4px; }
+    .back { flex: 1; min-width: 0; text-align: left; padding: 6px 10px; border-radius: 8px; background: var(--amber);
+      color: var(--ink); font-weight: 600; display: flex; gap: 8px; align-items: center; }
     .back:hover { background: #ffcb52; }
-    .toggle { padding: 6px 9px; border-radius: 7px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .toggle { padding: 6px 9px; border-radius: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .toggle:hover { background: var(--hover); }
 
     .list { list-style: none; padding: 4px; max-height: min(50vh, 420px); overflow-y: auto; border-top: 1px solid var(--line); }
-    .row { display: flex; align-items: flex-start; border-radius: 7px; position: relative; }
+    .row { display: flex; align-items: center; border-radius: 8px; }
     .row:hover { background: var(--hover); }
-    .rail { width: 14px; flex: none; align-self: stretch; border-left: 2px solid var(--line); margin-left: 9px; margin-right: -9px; }
-    .go { flex: 1; min-width: 0; text-align: left; padding: 7px 4px 7px 26px; position: relative; }
-    .go::before { content: ""; position: absolute; left: 6px; top: 11px; width: 8px; height: 8px;
-      border-radius: 50%; border: 2px solid var(--amber); }
-    .row.next .go::before { background: var(--amber); }
-    .row.visited .text { color: var(--dim); }
-    .text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-    .done { flex: none; padding: 6px 8px; color: var(--dim); border-radius: 7px; }
+    .go { flex: 1; min-width: 0; text-align: left; padding: 7px 4px 7px 8px; display: flex; gap: 10px; }
+    .dot { flex: none; width: 10px; height: 10px; margin-top: 4px; border-radius: 50%; border: 2px solid var(--amber);
+      background: var(--amber); }
+    .visited .dot { background: none; }
+    .title { display: block; font-weight: 500; }
+    .title + .text { display: block; font-size: 12px; color: var(--dim); }
+    .text:only-child { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
+    .done { flex: none; padding: 6px 10px; color: var(--dim); border-radius: 8px; }
     .done:hover { color: var(--fg); }
+
+    .rail { position: fixed; z-index: 2147483646; right: var(--edge, 14px); width: 20px; pointer-events: none; }
+    .rail::before { content: ""; position: absolute; left: 9px; top: 0; bottom: 0; width: 2px; background: var(--line); }
+    .view { position: absolute; left: 7px; width: 6px; border-radius: 3px; background: var(--dim); opacity: .55; }
+    .tick { position: absolute; left: 0; width: 20px; height: 16px; margin-top: -8px; padding: 0; pointer-events: auto; }
+    .tick::before { content: ""; position: absolute; left: 3px; top: 5px; width: 14px; height: 6px; border-radius: 3px;
+      border: 2px solid var(--amber); background: var(--amber); }
+    .tick.visited::before { background: var(--bg); }
+    .tip { position: absolute; right: 24px; top: -6px; max-width: 260px; padding: 4px 10px; border-radius: 8px;
+      background: var(--amber); color: var(--ink); font-size: 12px; display: none; }
+    .tick:hover, .tick:focus-visible { z-index: 1; }
+    .tick:hover .tip, .tick:focus-visible .tip { display: block; }
     .foot { display: flex; justify-content: space-between; padding: 7px 12px; color: var(--dim); font-size: 12px; border-top: 1px solid var(--line); }
     .foot button:hover { color: var(--fg); }
 
@@ -71,6 +93,19 @@ Backtrack.createUI = (on) => {
     return el;
   };
 
+  const icon = (...paths) => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('class', 'icon');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const d of paths) {
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', d);
+      svg.append(path);
+    }
+    return svg;
+  };
+
   const host = document.createElement('backtrack-ui');
   const shadow = host.attachShadow({ mode: 'open' });
   const sheet = new CSSStyleSheet();
@@ -78,9 +113,19 @@ Backtrack.createUI = (on) => {
   shadow.adoptedStyleSheets = [sheet];
 
   const pill = h('div', { class: 'pill', hidden: true, onmousedown: (e) => e.preventDefault() },
+    h('button', { class: 'mark', title: 'Mark this spot so you can come back to it', onclick: on.mark }, 'Mark ', h('kbd', {}, key('M'))),
     h('button', { class: 'ask', title: 'Mark this spot and quote it in the message box', onclick: on.ask }, 'Ask about this'),
-    h('button', { class: 'mark', onclick: on.mark }, 'Mark ', h('kbd', {}, key('M'))),
   );
+  const gutter = h('div', { class: 'gutter', hidden: true, onmousedown: (e) => e.preventDefault() },
+    h('button', { class: 'g-mark', title: 'Mark this', 'aria-label': 'Mark this', onclick: on.markHovered },
+      icon('M18 7v14l-6-4-6 4V7a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4z')),
+    h('button', { class: 'g-ask', title: 'Ask about this', 'aria-label': 'Ask about this', onclick: on.askHovered },
+      icon('M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-5l-5 3v-3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3z', 'M10 9a2 2 0 1 1 2.6 1.9c-.4.1-.6.5-.6.9', 'M12 14.5v.01')),
+  );
+  const view = h('div', { class: 'view' });
+  const rail = h('div', { class: 'rail', role: 'group', 'aria-label': 'Marks in this chat', hidden: true }, view);
+  const ticks = new Map(); // mark id -> its marker, kept between updates so hover and focus survive
+  const backText = h('span', { class: 'cut' });
   const count = h('button', { class: 'toggle', onclick: on.toggle });
   const list = h('ul', { class: 'list' });
   const foot = h('div', { class: 'foot' },
@@ -89,13 +134,14 @@ Backtrack.createUI = (on) => {
   );
   const dock = h('div', { class: 'dock', role: 'region', 'aria-label': 'Backtrack', hidden: true },
     h('div', { class: 'bar' },
-      h('button', { class: 'back', title: 'Go to your latest mark. Press again for the one before it', onclick: on.back }, '← Back', h('kbd', {}, key('B'))),
+      h('button', { class: 'back', title: `Go back (${key('B')}). Press again for the mark before it`, onclick: on.back },
+        icon('M9 14l-4-4 4-4', 'M5 10h11a4 4 0 1 1 0 8h-1'), backText),
       count),
     list, foot);
   const toastText = h('span', { role: 'status' });
   const toastBtn = h('button', {});
   const toastEl = h('div', { class: 'toast', hidden: true }, toastText, toastBtn);
-  const root = h('div', { class: 'root' }, pill, dock, toastEl);
+  const root = h('div', { class: 'root' }, rail, gutter, pill, dock, toastEl);
   shadow.append(root);
 
   // Keep mouse use of our controls from clearing the page's selection or closing its menus.
@@ -130,19 +176,61 @@ Backtrack.createUI = (on) => {
     },
     hidePill() { pill.hidden = true; },
 
-    /** rows: [{ id, label, depth }] in tree order; nextId is where "Back" goes. */
-    render(rows, nextId, open) {
+    /** Buttons to the left of a paragraph: `left` is its edge, `middle` the middle of its first line. */
+    showGutter(left, middle, min) {
+      const room = left - min;
+      gutter.classList.toggle('tall', room < 70);
+      gutter.hidden = room < 40;
+      if (gutter.hidden) return;
+      gutter.style.left = `${left - gutter.offsetWidth}px`;
+      gutter.style.top = `${middle - 14}px`;
+    },
+    hideGutter() { gutter.hidden = true; },
+
+    /** Distance from the right of the window to the strip. The list sits just left of it. */
+    place(right) { root.style.setProperty('--edge', `${right}px`); },
+
+    /** ticks: [{ id, label, visited, at }], where `at` is 0 to 1 down the chat. Null hides the strip. */
+    rail(data) {
+      rail.hidden = !data;
+      if (!data) return;
+      const height = Math.max(0, data.bottom - data.top);
+      rail.style.top = `${data.top}px`;
+      rail.style.height = `${height}px`;
+      for (const [id, el] of ticks) if (!data.ticks.some((t) => t.id === id)) { el.remove(); ticks.delete(id); }
+      let last = -Infinity;
+      for (const { id, label, visited, at } of data.ticks.toSorted((a, b) => a.at - b.at)) {
+        let el = ticks.get(id);
+        if (!el) {
+          el = h('button', { 'aria-label': `Go to: ${label}`, onclick: () => on.go(id) }, h('span', { class: 'tip cut' }, label));
+          ticks.set(id, el);
+          rail.append(el);
+        }
+        el.className = `tick${visited ? ' visited' : ''}`;
+        last = Math.max(Math.min(at, 1) * height, last + 8); // keep neighbours apart
+        el.style.top = `${last}px`;
+      }
+    },
+    /** The part of the chat on screen, 0 to 1. */
+    view(from, to) {
+      view.style.top = `${from * 100}%`;
+      view.style.height = `${(to - from) * 100}%`;
+    },
+
+    /** rows: [{ id, title, label, depth, visited }] in tree order; next is the mark "Back" goes to. */
+    render(rows, next, open) {
       dock.hidden = !rows.length;
       dock.classList.toggle('open', open);
       list.hidden = foot.hidden = !open;
+      backText.textContent = `Back to ${next?.label ?? ''}`;
       count.textContent = `${rows.length} ${open ? '▴' : '▾'}`;
       count.setAttribute('aria-expanded', open);
       count.setAttribute('aria-label', `${rows.length} marks`);
-      list.replaceChildren(...rows.map(({ id, label, depth, visited }) =>
-        h('li', { class: `row${id === nextId ? ' next' : ''}${visited ? ' visited' : ''}` },
-          ...Array.from({ length: Math.min(depth, 6) }, () => h('span', { class: 'rail' })),
-          h('button', { class: 'go', title: 'Go to this mark', onclick: () => on.go(id) },
-            h('span', { class: 'text' }, label)),
+      list.replaceChildren(...rows.map(({ id, title, label, depth, visited }) =>
+        h('li', { class: `row${visited ? ' visited' : ''}`, style: `padding-left: ${Math.min(depth, 6) * 18}px` },
+          h('button', { class: 'go', title: label, onclick: () => on.go(id) },
+            h('span', { class: 'dot' }),
+            h('span', { class: 'cut' }, ...(title ? [h('span', { class: 'title cut' }, title)] : []), h('span', { class: 'text cut' }, label))),
           h('button', { class: 'done', title: 'Remove mark', 'aria-label': 'Remove mark', onclick: () => on.remove(id) }, '✕'))));
     },
 

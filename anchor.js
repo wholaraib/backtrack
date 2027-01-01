@@ -13,7 +13,9 @@ Backtrack.anchor = (() => {
   const CONTEXT = 60;
   const MAX_EXACT = 1000;
 
-  const strip = (s) => s.replace(/\s+/g, '');
+  // Whitespace, plus the invisible characters sites add and drop as they re-render.
+  const BLANK = /[\s\u00ad\u200b-\u200d\u2060]/;
+  const strip = (s) => s.replace(new RegExp(BLANK, 'g'), '');
 
   /** Flatten the page's readable text into one string, remembering where each piece came from. */
   function buildIndex(root = document.body) {
@@ -51,7 +53,7 @@ Backtrack.anchor = (() => {
     const { node, start } = segs[lo];
     let left = target - start;
     for (let i = 0; i < node.data.length; i++) {
-      if (/\s/.test(node.data[i])) continue;
+      if (BLANK.test(node.data[i])) continue;
       if (left-- === 0) return [node, end ? i + 1 : i];
     }
     return [node, node.data.length];
@@ -87,7 +89,9 @@ Backtrack.anchor = (() => {
 
   /** Rules out hidden and screen-reader-only copies, but not messages the browser is skipping off-screen. */
   const isVisible = (range) => {
-    const el = range.startContainer.parentElement;
+    let el = range.startContainer.parentElement;
+    // `display: contents` wrappers have no box of their own, so they always look hidden.
+    while (el.parentElement && getComputedStyle(el).display === 'contents') el = el.parentElement;
     const r = el.getBoundingClientRect();
     return el.checkVisibility() && r.width > 2 && r.height > 2;
   };
@@ -96,25 +100,57 @@ Backtrack.anchor = (() => {
    * Find an anchor in the current page. The same words often appear more than once
    * (you quote them in your question, the reply repeats them), so each match is scored
    * by how much of the surrounding text agrees. Better no match than the wrong one.
+   *
+   * Surroundings can change, though: code blocks gain and lose their toolbars, replies keep growing.
+   * So with `loose`, text whose surroundings disagree still counts if it's in the right message
+   * (`within`), or, when that isn't known, if it's long and appears only once.
    */
-  function locate(anchor, index = buildIndex()) {
+  function locate(anchor, index = buildIndex(), { loose = false, within = null } = {}) {
     const { text } = index;
-    const { exact, prefix, suffix, pos } = anchor;
+    const [exact, prefix, suffix] = [anchor.exact, anchor.prefix, anchor.suffix].map(strip);
     const needed = Math.min(10, (prefix.length + suffix.length) / 4);
+    const visible = (at, len) => {
+      const range = toRange(index, at, at + len);
+      return isVisible(range) ? range : null;
+    };
     const found = [];
     for (let at = text.indexOf(exact); at !== -1; at = text.indexOf(exact, at + 1)) {
       let score = 0;
       for (let i = 1; i <= prefix.length && text[at - i] === prefix[prefix.length - i]; i++) score++;
       const after = at + exact.length;
       for (let i = 0; i < suffix.length && text[after + i] === suffix[i]; i++) score++;
-      if (score >= needed) found.push({ at, score });
+      found.push({ at, score });
     }
-    found.sort((a, b) => b.score - a.score || Math.abs(a.at - pos) - Math.abs(b.at - pos));
+    found.sort((a, b) => b.score - a.score || Math.abs(a.at - anchor.pos) - Math.abs(b.at - anchor.pos));
+    for (const { at, score } of found) {
+      const range = score >= needed && visible(at, exact.length);
+      if (range) return range;
+    }
+    if (!loose) return null;
+
+    if (!within) {
+      if (exact.length < 30) return null;
+      const others = found
+        .filter(({ at }) => !/(Whatis|Explainthis:|About)["“]$/.test(text.slice(Math.max(0, at - 13), at))) // our own question about it
+        .map(({ at }) => visible(at, exact.length))
+        .filter(Boolean);
+      return others.length === 1 ? others[0] : null;
+    }
     for (const { at } of found) {
-      const range = toRange(index, at, at + exact.length);
-      if (isVisible(range)) return range;
+      const range = visible(at, exact.length);
+      if (range && within.contains(range.startContainer)) return range;
     }
-    return null;
+    // Part of it changed: settle for the same beginning and end, about the same distance apart.
+    if (exact.length < 60) return null;
+    const inside = index.segs.filter((s) => within.contains(s.node));
+    if (!inside.length) return null;
+    const from = inside[0].start;
+    const to = inside.at(-1).start + inside.at(-1).len;
+    const head = text.indexOf(exact.slice(0, 24), from);
+    if (head === -1 || head >= to) return null;
+    const tail = text.indexOf(exact.slice(-24), head + 24);
+    const end = tail + 24;
+    return tail !== -1 && end <= to && end - head < exact.length * 1.5 ? visible(head, end - head) : null;
   }
 
   return { SKIP, buildIndex, describe, locate, strip };

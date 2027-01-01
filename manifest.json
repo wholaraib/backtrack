@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Backtrack for AI chats",
   "version": "1.0.2",
-  "description": "Mark where a doubt came up in ChatGPT, Claude or Gemini, go ask about it, then jump straight back to that line.",
+  "description": "Bookmarks for ChatGPT, Claude and Gemini. Save your place in a long chat, ask a follow-up, then jump straight back to that line.",
   "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },
   "permissions": ["storage"],
   "content_scripts": [

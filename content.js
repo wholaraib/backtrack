@@ -3,19 +3,25 @@
   const { anchor: A, createUI } = Backtrack;
 
   // Only used to draw nesting. If a site renames these, marks and "Back" still work; the list is just flat.
-  const USER_MESSAGE = '[data-message-author-role="user"], [data-testid="user-message"], user-query';
+  const USER_MESSAGE =
+    '[data-message-role="user"], [data-message-author-role="user"], [data-testid="user-message"], user-query';
+  const REPLY = '[data-message-role="assistant"], [data-message-author-role="assistant"], [data-is-streaming], model-response';
   // Wrappers that usually stay in the page after a long chat unloads the message inside them.
   const TURN = ['data-turn-id', 'data-message-id', 'data-testid', 'id'];
-  const CONVERSATION = /\/(?:c|chat|app)\/[\w-]{8,}/;
+  const CONVERSATION = /\/(?:c|chat|app|gem\/[\w-]+)\/[\w-]{8,}/;
+  const BLOCK = 'p, li, pre, blockquote, td, th, h1, h2, h3, h4, h5, h6';
+  const MEDIA = 'img, svg, canvas, video, iframe';
   const READ_LINE = 0.3; // marks land 30% down the screen
 
-  let marks = []; // oldest first: { id, parent, label, anchor, spot, visited }. Only the user removes them.
+  let marks = []; // oldest first: { id, parent, title, label, anchor, spot, visited }. Only the user removes them.
+  let undecided = new Set(); // ids of marks carried over from a new chat, until we know they belong to this one
   let lastVisited = null; // id of the mark you were last taken to
   let path = location.pathname;
   let panelOpen = false;
   let trip = 0; // bumped to cancel a jump in progress
   let tripStart = 0;
   const ranges = new Map(); // mark id -> live Range
+  let scroller = null; // the element that scrolls the chat, as of the last drawRail
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const keyFor = (p) => `bt:${location.host}${p}`;
@@ -33,8 +39,9 @@
       else chrome.storage.local.remove(k);
     } catch { ui.toast('Backtrack was updated. Refresh this page to keep saving marks.'); }
   }
+  const saveable = () => marks.filter((m) => !undecided.has(m.id));
   function commit() {
-    if (CONVERSATION.test(path)) write(keyFor(path), marks);
+    if (CONVERSATION.test(path)) write(keyFor(path), saveable());
     render();
   }
 
@@ -46,7 +53,7 @@
     const visit = (parent, depth) => {
       for (const m of marks) {
         if ((open.has(m.parent) ? m.parent : null) !== parent) continue;
-        rows.push({ id: m.id, label: m.label, depth, visited: !!m.visited });
+        rows.push({ id: m.id, title: m.title, label: m.label, depth, visited: !!m.visited });
         visit(m.id, depth + 1);
       }
     };
@@ -57,7 +64,32 @@
   function render() {
     refreshRanges();
     ui.syncTheme();
-    ui.render(treeRows(), nextBack()?.id, panelOpen);
+    ui.render(treeRows(), nextBack(), panelOpen);
+    drawRail();
+  }
+
+  const viewOf = (el) => [el.scrollTop / el.scrollHeight, (el.scrollTop + el.clientHeight) / el.scrollHeight];
+
+  /** How far down the chat a mark is, 0 to 1. Approximate while its message isn't loaded. */
+  function depthOf(mark, el) {
+    let rect = ranges.get(mark.id)?.getClientRects()[0];
+    if (!rect) rect = messageOf(mark)?.getBoundingClientRect();
+    if (!rect?.height) return mark.spot?.part;
+    return (el.scrollTop + rect.top - boxOf(el).top) / el.scrollHeight;
+  }
+
+  /** The strip beside the scrollbar, with a marker for each mark. Also keeps the controls inside the chat. */
+  function drawRail() {
+    const el = scroller = chatScroller();
+    const box = boxOf(el);
+    const scrollbar = el === document.scrollingElement ? 0 : el.offsetWidth - el.clientWidth;
+    ui.place(innerWidth - box.right + Math.max(scrollbar, 12) + 2);
+    if (!marks.length || el.scrollHeight - el.clientHeight < 40) return ui.rail(null);
+    const ticks = marks
+      .map((m) => ({ id: m.id, label: m.label, visited: !!m.visited, at: depthOf(m, el) }))
+      .filter((t) => t.at >= 0);
+    ui.rail({ top: Math.max(box.top + 12, 100), bottom: box.bottom - 24, ticks });
+    ui.view(...viewOf(el));
   }
 
   const isFresh = (m) => {
@@ -70,14 +102,19 @@
     const stale = marks.filter((m) => !isFresh(m));
     if (stale.length) {
       const index = A.buildIndex();
+      let moved = false;
       for (const m of stale) {
-        const r = A.locate(m.anchor, index);
+        const r = find(m, index);
         if (r) {
           r.len = A.strip(r.toString()).length;
           ranges.set(m.id, r);
-          m.spot ||= spotOf(r);
+          const old = m.spot;
+          m.spot = spotOf(r);
+          moved ||= String(old?.turns) !== String(m.spot.turns) || m.title === undefined;
+          if (m.title === undefined) m.title = titleOf(r);
         } else ranges.delete(m.id);
       }
+      if (moved && CONVERSATION.test(path)) write(keyFor(path), saveable());
     }
     for (const id of ranges.keys()) if (!byId(id)) ranges.delete(id);
     CSS.highlights?.set('backtrack-mark', new Highlight(...ranges.values()));
@@ -112,29 +149,82 @@
     for (let step = 0; step < 24; step++) {
       const y = innerHeight * READ_LINE + step * 14;
       const block = document.elementFromPoint(x, y)
-        ?.closest('p, li, pre, blockquote, td, th, h1, h2, h3, h4, h5, h6');
+        ?.closest(BLOCK);
       if (!block?.textContent.trim() || block.closest(A.SKIP)) continue;
-      const range = document.createRange();
-      range.selectNodeContents(block);
-      return range;
+      return rangeOf(block);
     }
     return null;
   }
+  function rangeOf(block) {
+    const range = document.createRange();
+    range.selectNodeContents(block);
+    return range;
+  }
 
-  /** Roughly where a mark lives, for when its message isn't loaded: which turn, and how far down. */
+  /** The section heading above a spot, in the same message. Null when there isn't one. */
+  function titleOf(range) {
+    if (parentElement(range.startContainer).closest('h1, h2, h3, h4, h5, h6')) return null;
+    const message = wrappersOf(range.startContainer, scrollerOf(range.startContainer)).at(-1);
+    const heading = [...(message?.querySelectorAll('h1, h2, h3, h4, h5, h6') || [])].findLast((h) => {
+      const r = h.getBoundingClientRect(); // sites add hidden "ChatGPT said" headings for screen readers
+      return range.comparePoint(h, 0) < 0 && r.width > 2 && r.height > 2;
+    });
+    return heading?.textContent.replace(/\s+/g, ' ').trim().slice(0, 120) || null;
+  }
+
+  /** When its text leaves the page, a range stays "connected" but collapses onto what's left. */
+  const isLive = (range) => !!range && !range.collapsed && range.startContainer.isConnected;
+
+  /** Does this hold several messages, rather than being one or part of one? */
+  const isWholeChat = (n) => {
+    const questions = n.querySelectorAll(USER_MESSAGE).length;
+    return questions > 1 || (questions === 1 && !!n.querySelector(REPLY));
+  };
+
+  /** The elements around a spot, innermost first, stopping short of the whole chat. */
+  function wrappersOf(node, scroller) {
+    const list = [];
+    for (let n = parentElement(node); n && n !== scroller && n !== document.body; n = n.parentElement) {
+      if (isWholeChat(n)) break;
+      list.push(n);
+    }
+    return list;
+  }
+
+  /** Selectors that pick out these elements, and will again after the page reloads. Best first. */
+  function selectorsOf(wrappers) {
+    const list = [];
+    for (const attr of TURN) {
+      for (const n of wrappers) {
+        const value = n.getAttribute(attr);
+        if (!value || value.length < 6 || /^(radix|[:_]r)/.test(value)) continue; // those change on every load
+        const selector = `[${attr}="${CSS.escape(value)}"]`;
+        if (document.querySelector(selector) === n) list.push(selector);
+      }
+    }
+    return list;
+  }
+
+  /**
+   * Roughly where a mark lives, for when its message isn't loaded: every wrapper that identifies it
+   * (the inner ones unload with the message, the outer ones usually stay), and how far down it is.
+   */
   function spotOf(range) {
     const el = scrollerOf(range.startContainer);
     const top = Math.round(el.scrollTop + range.getBoundingClientRect().top);
-    for (let n = parentElement(range.startContainer); n && n !== el; n = n.parentElement) {
-      for (const attr of TURN) {
-        const value = n.getAttribute(attr);
-        if (!value || value.length < 6) continue;
-        const turn = `[${attr}="${CSS.escape(value)}"]`;
-        if (document.querySelectorAll(turn).length === 1) return { top, turn };
-      }
-    }
-    return { top };
+    const wrappers = wrappersOf(range.startContainer, el);
+    const turns = selectorsOf(wrappers);
+    const spot = { top, part: top / el.scrollHeight, turns };
+    const message = messageOf({ spot })?.getBoundingClientRect();
+    if (message?.height) spot.inside = (range.getBoundingClientRect().top - message.top) / message.height;
+    return spot;
   }
+  const turnsOf = (spot) => spot?.turns || (spot?.turn ? [spot.turn] : []); // `turn` is from 1.0.2
+  /** The element holding a mark's message, if it's on the page. It may be empty while unloaded. */
+  function messageOf(mark) {
+    return turnsOf(mark.spot).map((t) => document.querySelector(t)).find((n) => n && !isWholeChat(n)) || null;
+  }
+  const find = (mark, index) => A.locate(mark.anchor, index, { loose: true, within: messageOf(mark) });
 
   /** A mark is a child of the latest mark you haven't returned to that has one of your questions between them. */
   function findParent(range, spot) {
@@ -142,13 +232,12 @@
     return marks.findLast((m) => {
       if (m.visited) return false; // you came back from that detour, so it's over
       const r = ranges.get(m.id);
-      if (!r) return !!m.spot && m.spot.top < spot.top && (!spot.turn || m.spot.turn !== spot.turn);
+      if (!r) return !!m.spot && m.spot.top < spot.top && !turnsOf(m.spot).some((t) => spot.turns.includes(t));
       return questions.some((q) => r.comparePoint(q, 0) > 0 && range.comparePoint(q, 0) < 0);
     })?.id ?? null;
   }
 
-  function addMark() {
-    const range = selectedRange() || readingRange();
+  function addMark(range = selectedRange() || readingRange()) {
     const anchor = range && A.describe(range);
     if (!anchor) { ui.toast('Select some text in the chat to mark it.'); return null; }
     const label = range.toString().replace(/\s+/g, ' ').trim().slice(0, 240);
@@ -156,7 +245,7 @@
     const same = marks.find((m) => ['exact', 'prefix', 'suffix'].every((k) => m.anchor[k] === anchor[k]));
     if (same) return same;
     const spot = spotOf(range);
-    const mark = { id: crypto.randomUUID(), parent: findParent(range, spot), label, anchor, spot };
+    const mark = { id: crypto.randomUUID(), parent: findParent(range, spot), title: titleOf(range), label, anchor, spot };
     marks = [...marks, mark];
     commit();
     return mark;
@@ -170,10 +259,17 @@
       .sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom)[0];
   }
 
+  /** A question you can send as it is, or keep typing after. */
+  function questionAbout(label) {
+    const isTerm = label.split(' ').length <= 4 && !/[.,:;!?]$/.test(label);
+    if (isTerm) return `What is "${label}"? `;
+    const quote = label.length > 200 ? `${label.slice(0, 200).trimEnd()}…` : label.replace(/[:;,]$/, '');
+    return `Explain this: "${quote}" `;
+  }
+
   function quoteIntoComposer(label) {
     const box = composer();
     if (!box) return;
-    const quote = label.length > 200 ? `${label.slice(0, 200).trimEnd()}…` : label;
     box.focus();
     let draft;
     if (box.tagName === 'TEXTAREA') {
@@ -186,7 +282,7 @@
       sel.collapseToEnd();
     }
     // execCommand is deprecated but is still the one call every rich editor treats as real typing.
-    document.execCommand('insertText', false, `${draft.trim() ? ' ' : ''}About "${quote}": `);
+    document.execCommand('insertText', false, (draft.trim() ? ' ' : '') + questionAbout(label));
   }
 
   /* ---------- going back ---------- */
@@ -208,98 +304,264 @@
     const el = scrollerOf(document.elementFromPoint(box ? box.left + box.width / 2 : innerWidth / 2, innerHeight * 0.4));
     return el === document.scrollingElement ? scrollerOf(document.querySelector(USER_MESSAGE)) : el;
   }
-  const scrollTo = (el, top) => el.scrollTo({ top, behavior: 'instant' });
+  /** The part of the window a scroller fills. The page's own scroller fills all of it. */
+  function boxOf(el) {
+    const r = el === document.scrollingElement ? null : el.getBoundingClientRect();
+    return r && r.width > 300 ? r : { left: 0, top: 0, right: innerWidth, bottom: innerHeight, width: innerWidth };
+  }
+  /**
+   * ChatGPT holds a chat at the bottom until you scroll it yourself, undoing any jump within a few
+   * milliseconds. A tiny wheel event (which scrolls nothing) tells it you're reading elsewhere. It
+   * has to start inside the chat, as a real one would.
+   */
+  function letGo(el) {
+    const box = boxOf(el);
+    const at = document.elementFromPoint(box.left + box.width / 2, (box.top + box.bottom) / 2);
+    (at && el.contains(at) ? at : el).dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true }));
+  }
+  function scrollTo(el, top) {
+    letGo(el);
+    el.scrollTo({ top, behavior: 'instant' });
+  }
 
-  /** Wait for messages to finish loading here, returning as soon as the mark's text appears. */
-  async function waitFor(mark, me, max) {
+  /**
+   * Remember what's on screen, and return a function that puts it back. A scroll position alone
+   * won't do: everything shifts as messages load.
+   */
+  function keepPlace(el) {
+    const part = el.scrollTop / el.scrollHeight;
+    const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 5;
+    const box = boxOf(el);
+    let seen = [];
+    // The first point can fall in the gap between two messages, so try a few.
+    for (let y = 0.4; y < 0.7 && !seen.length; y += 0.03) {
+      const n = document.elementFromPoint(box.left + box.width / 2, innerHeight * y);
+      if (n && n !== el && el.contains(n)) {
+        seen = wrappersOf(n, el).map((w) => ({ n: w, at: w.getBoundingClientRect().top, selector: selectorsOf([w])[0] }));
+      }
+    }
+    return async (me) => {
+      for (let i = 0, still = 0; i < 30 && still < 4 && me === trip; i++) {
+        for (const s of seen) if (!s.n.isConnected && s.selector) s.n = document.querySelector(s.selector) || s.n;
+        const s = seen.find((x) => x.n.isConnected);
+        // Not on the page: get close, and it should load.
+        if (!s && (atEnd || i % 10 === 0)) scrollTo(el, atEnd ? el.scrollHeight : part * el.scrollHeight);
+        const off = s ? s.n.getBoundingClientRect().top - s.at : 0;
+        if (Math.abs(off) > 2) { scrollTo(el, el.scrollTop + off); still = 0; } else if (s) still++;
+        await sleep(50);
+      }
+    };
+  }
+
+  /** Is there an empty gap on screen where a message has yet to load? */
+  function isBlank(el) {
+    const box = boxOf(el);
+    return [0.2, 0.45, 0.7].some((y) => {
+      const at = document.elementFromPoint(box.left + box.width / 2, innerHeight * y);
+      return at && el.contains(at) && !at.textContent.trim() && !at.closest(MEDIA) && !at.querySelector(MEDIA);
+    });
+  }
+
+  /**
+   * Wait for the mark's text to appear. Gives up once nothing has changed for `quiet` ms and the
+   * screen has no gaps, or after `max` ms. `aim` runs on every check, to hold a moving target.
+   * While `loading` says so, it keeps waiting however quiet things are.
+   */
+  async function waitFor(mark, me, el, { quiet, max, aim, loading }) {
     const start = Date.now();
-    let changed = 0;
+    let changed = start;
+    let dirty = true;
     const watch = new MutationObserver((list) => {
-      if (list.some((m) => m.target !== ui.host)) changed = Date.now();
+      if (list.some((m) => m.target !== ui.host)) { changed = Date.now(); dirty = true; }
     });
     watch.observe(document.body, { childList: true, subtree: true, characterData: true });
     try {
       for (;;) {
-        const range = A.locate(mark.anchor);
-        if (range || me !== trip) return range;
-        await sleep(60);
+        if (dirty) {
+          dirty = false;
+          const range = find(mark);
+          if (range) return range;
+        }
+        if (me !== trip) return null;
+        aim?.();
+        await sleep(16);
         const now = Date.now();
-        // Give it the full wait, plus longer if messages are still arriving.
-        if ((now - start > max && now - changed > 200) || now - start > max * 3) return A.locate(mark.anchor);
+        if (now - start > max || (now - changed > quiet && !isBlank(el) && !loading?.())) return find(mark);
       }
     } finally { watch.disconnect(); }
   }
 
   /**
-   * Long chats unload messages that are off screen. Try the remembered place first,
-   * then sweep the whole chat, giving each screen time to load.
+   * Places in the chat holding room for messages that aren't loaded, as [top, bottom] on screen.
+   * Either tall empty elements, or, where a site removes messages altogether, space nothing fills.
+   */
+  function gapsIn(el) {
+    const gaps = [];
+    const visit = (n) => {
+      if (n.matches(A.SKIP)) return;
+      const noBox = n !== el && getComputedStyle(n).display === 'contents';
+      if (n.offsetHeight < 100 && !noBox) return;
+      if (!n.textContent.trim()) {
+        const r = n.getBoundingClientRect();
+        if (r.height >= 100 && !n.matches(MEDIA) && !n.querySelector(MEDIA)) gaps.push([r.top, r.bottom]);
+        return;
+      }
+      if (n.children.length && !noBox && n !== el && ![...n.childNodes].some((c) => c.nodeType === Node.TEXT_NODE && c.data.trim())) {
+        const r = n.getBoundingClientRect();
+        let end = r.top;
+        const kids = [...n.children].map((c) => c.getBoundingClientRect()).filter((c) => c.height);
+        // A child without a box hides where its content is, so there's nothing to conclude.
+        if (kids.length === n.children.length) {
+          for (const k of [...kids.sort((a, b) => a.top - b.top), { top: r.bottom, bottom: r.bottom }]) {
+            if (k.top - end > 300) gaps.push([end, k.top]);
+            end = Math.max(end, k.bottom);
+          }
+        }
+      }
+      for (const child of n.children) visit(child);
+    };
+    visit(el);
+    return gaps;
+  }
+
+  /**
+   * Long chats unload messages that are off screen. If the mark's message still has its place on the
+   * page, go there and nowhere else. If not, try the unloaded places, nearest first, each one once.
    */
   async function hunt(mark, me) {
-    ui.toast('Looking for that spot…', null, 120000);
     const el = chatScroller();
-    const home = el.scrollTop;
+    const goHome = keepPlace(el);
     const { spot } = mark;
 
-    const turn = spot?.turn && document.querySelector(spot.turn);
-    if (turn) {
-      const from = turn.getBoundingClientRect();
-      scrollTo(el, el.scrollTop + from.top - innerHeight * READ_LINE);
-      const range = await waitFor(mark, me, 1200);
-      if (range || me !== trip) return range;
-    }
-    if (spot) {
-      scrollTo(el, spot.top - innerHeight * READ_LINE);
-      const range = await waitFor(mark, me, 1200);
-      if (range || me !== trip) return range;
+    const message = messageOf(mark);
+    if (message) {
+      // Messages loading above push this one away, so keep pulling it back.
+      const aim = () => {
+        if (!message.isConnected) return;
+        const r = message.getBoundingClientRect();
+        const off = r.top + r.height * (spot.inside || 0) - innerHeight * READ_LINE;
+        if (Math.abs(off) > 3) scrollTo(el, el.scrollTop + off);
+      };
+      aim();
+      return waitFor(mark, me, el, { quiet: 400, max: 3000, aim, loading: () => !message.textContent.trim() });
     }
 
-    scrollTo(el, home);
-    const giveUp = Date.now() + 90000;
-    for (const dir of [-1, 1]) {
-      let stuck = 0;
-      while (stuck < 4 && Date.now() < giveUp) {
-        const { scrollTop, scrollHeight } = el;
-        // At the end, wiggle: sites load older messages in response to a scroll event.
-        if (stuck) { scrollTo(el, scrollTop - dir * 60); await sleep(60); }
-        scrollTo(el, scrollTop + dir * el.clientHeight * 0.7);
-        const range = await waitFor(mark, me, 500);
-        if (range || me !== trip) return range;
-        const moved = Math.abs(el.scrollTop - scrollTop) > 1 || el.scrollHeight !== scrollHeight;
-        stuck = moved ? 0 : stuck + 1;
+    const giveUp = Date.now() + 6000;
+    const step = innerHeight * 0.8;
+    const tried = []; // distances down the chat
+    while (Date.now() < giveUp) {
+      const base = el.scrollTop - boxOf(el).top; // from a place on screen to a distance down the chat
+      const goal = (spot?.part ?? 0.5) * el.scrollHeight;
+      let best = null;
+      for (const [top, bottom] of gapsIn(el)) {
+        const [from, to] = [top + base, bottom + base];
+        const start = Math.min(Math.max(goal, from), to);
+        for (let i = 0, misses = 0; misses < 2; i++) {
+          const y = start + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * step;
+          if (y < from || y > to) { misses++; continue; }
+          misses = 0;
+          if (tried.some((x) => Math.abs(x - y) < step / 2)) continue;
+          if (best === null || Math.abs(y - goal) < Math.abs(best - goal)) best = y;
+          break;
+        }
       }
+      if (best === null) break;
+      tried.push(best);
+      scrollTo(el, best - el.clientHeight / 2);
+      const range = await waitFor(mark, me, el, { quiet: 120, max: 1000 });
+      if (range || me !== trip) return range;
     }
-    scrollTo(el, home);
+    // Some sites only fetch older messages, over the network, once you reach the top.
+    for (let tallest = 0; el.scrollHeight > tallest + 50 && Date.now() < giveUp + 10000;) {
+      tallest = el.scrollHeight;
+      scrollTo(el, 60);
+      await sleep(60);
+      scrollTo(el, 0);
+      const grown = () => el.scrollHeight > tallest + 50;
+      const range = await waitFor(mark, me, el, { quiet: 300, max: 2500, loading: () => !grown() });
+      if (range || me !== trip) return range;
+    }
+    await goHome(me);
     return null;
+  }
+
+  /** A short distance is easier to follow as movement. Anything further would only be a blur. */
+  async function glide(range, me) {
+    const rect = range.getClientRects()[0];
+    const el = scrollerOf(range.startContainer);
+    const from = el.scrollTop;
+    const to = Math.min(Math.max(from + (rect?.top ?? 0) - innerHeight * READ_LINE, 0), el.scrollHeight - el.clientHeight);
+    const far = Math.abs(to - from);
+    if (!rect || far < 40 || far > innerHeight * 1.5 || document.hidden) return;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const start = performance.now();
+    for (let t = 0; t < 1 && me === trip;) {
+      await new Promise(requestAnimationFrame);
+      t = Math.min((performance.now() - start) / 180, 1);
+      scrollTo(el, from + (to - from) * (1 - (1 - t) ** 3));
+    }
   }
 
   async function jumpTo(mark) {
     const me = ++trip;
     tripStart = Date.now();
-    let range = A.locate(mark.anchor) || (await hunt(mark, me));
+    CSS.highlights?.delete('backtrack-flash');
+    // Most jumps land within a few frames. Only say something if this one is taking a while.
+    const slow = setTimeout(() => { if (me === trip) ui.toast('Looking for that spot…', null, 120000); }, 500);
+    const near = find(mark);
+    let range = near || (await hunt(mark, me));
+    clearTimeout(slow);
     if (me !== trip) { ui.hideToast(); return false; }
-    if (!range) { ui.toast("Couldn't find that text. The message may have been edited or regenerated."); return false; }
-
-    parentElement(range.startContainer).scrollIntoView({ block: 'center', behavior: 'instant' });
-    // Off-screen messages have estimated heights, so correct until the line stops moving.
-    for (let i = 0; i < 8; i++) {
-      const rect = range.getClientRects()[0];
-      if (!rect || !range.startContainer.isConnected) {
-        await sleep(50);
-        if (me !== trip) break;
-        range = A.locate(mark.anchor);
-        if (!range) break;
-        continue;
-      }
-      const off = rect.top - innerHeight * READ_LINE;
-      if (i > 1 && Math.abs(off) < 3) break;
-      const el = scrollerOf(range.startContainer);
-      scrollTo(el, el.scrollTop + off);
-      await sleep(50);
-      if (me !== trip) break; // you scrolled: you're in charge again
+    if (!range) {
+      // Says why, without including any of the chat.
+      const { text } = A.buildIndex();
+      const message = messageOf(mark);
+      console.info('[Backtrack] mark not found', {
+        textOnPage: text.includes(A.strip(mark.anchor.exact)), length: mark.anchor.exact.length,
+        messageOnPage: !!message, messageLoaded: !!message?.textContent.trim(), knownIds: turnsOf(mark.spot).length,
+      });
+      ui.toast(message?.textContent.trim() ? "That text has changed. This is the message it was in."
+        : message ? "That message hasn't loaded. Try again in a moment."
+        : "Couldn't find that text. The message may have been edited or regenerated.");
+      return false;
     }
-    ui.hideToast();
-    if (range) flash(range);
-    return true;
+
+    if (near) await glide(near, me);
+    return new Promise((landed) => { hold(mark, range, me, landed); });
+  }
+
+  /**
+   * Show the line at once, then keep it in place while messages around it load and shift, until it
+   * has held still for a moment. Calls `landed` as soon as it's showing, so the next jump needn't wait.
+   */
+  async function hold(mark, range, me, landed) {
+    const wrappers = wrappersOf(range.startContainer, scrollerOf(range.startContainer));
+    const start = Date.now();
+    let moved = start;
+    let flashed = null;
+    while (Date.now() - start < 2000 && Date.now() - moved < 150 && me === trip) { // scrolling cancels: you're in charge again
+      if (!isLive(range)) range = find(mark);
+      // If its message just unloaded, head for the wrapper it left behind so that it loads again.
+      const wrapper = range ? null : wrappers.find((n) => n.isConnected);
+      const rect = range ? range.getClientRects()[0] : wrapper?.getBoundingClientRect();
+      if (rect) {
+        const off = rect.top - innerHeight * READ_LINE;
+        const el = scrollerOf(range ? range.startContainer : wrapper);
+        const was = el.scrollTop;
+        if (Math.abs(off) > 3) scrollTo(el, was + off);
+        if (Math.abs(el.scrollTop - was) > 1) moved = Date.now(); // it can't move further at the ends of a chat
+      }
+      if (!range || !rect) moved = Date.now();
+      else if (range !== flashed) {
+        if (!flashed) ui.hideToast();
+        flash(range);
+        flashed = range;
+        landed(true);
+      }
+      await sleep(16);
+    }
+    if (me === trip && !isLive(range)) ui.toast("Couldn't load that spot. Try again in a moment.");
+    landed(false); // does nothing if it already landed
   }
 
   /** The only way a single mark goes away. Returns an undo. */
@@ -334,27 +596,38 @@
     return true;
   }
 
+  let going = null; // the Back still on its way: { putBack }
   async function goBack() {
     const mark = nextBack();
     if (!mark) { ui.toast('No marks in this chat yet. Select some text to make one.'); return; }
-    const here = chatScroller();
-    const top = here.scrollTop;
+    // Pressed again on the way? "Return" should still lead to where you started.
+    const putBack = going?.putBack || keepPlace(chatScroller());
+    const mine = going = { putBack };
     const startPath = path;
     const cameFrom = lastVisited;
-    if (!(await jumpTo(mark)) || path !== startPath || !byId(mark.id)) return;
+    // Count it now, so that pressing again straight away goes to the mark before it.
     lastVisited = mark.id;
     setVisited(mark.id, true);
+    const arrived = await jumpTo(mark);
+    const overtaken = going !== mine;
+    if (!overtaken) going = null;
+    if (path !== startPath || !byId(mark.id) || overtaken) return;
+    if (!arrived) {
+      lastVisited = cameFrom;
+      setVisited(mark.id, !!mark.visited);
+      return;
+    }
     commit();
     const left = marks.filter((m) => !m.visited).length;
     ui.toast(left ? `Back at your mark. ${left} more to go.` : 'Back at your mark.', {
       label: 'Return',
       run: () => {
         if (path !== startPath) return;
-        trip++;
+        const me = ++trip;
         lastVisited = cameFrom;
         setVisited(mark.id, !!mark.visited);
         commit();
-        scrollTo(here, top);
+        putBack(me);
       },
     });
   }
@@ -368,6 +641,12 @@
       if (mark) quoteIntoComposer(mark.label);
     },
     mark: () => { addMark(); ui.hidePill(); getSelection().removeAllRanges(); },
+    askHovered: () => {
+      const mark = hovered?.isConnected && addMark(rangeOf(hovered));
+      leaveBlock();
+      if (mark) quoteIntoComposer(mark.label);
+    },
+    markHovered: () => { if (hovered?.isConnected) addMark(rangeOf(hovered)); leaveBlock(); },
     back: goBack,
     go: goTo,
     remove: (id) => ui.toast('Mark removed.', { label: 'Undo', run: removeMark(id) }),
@@ -391,7 +670,50 @@
   document.addEventListener('mouseup', offerPill, true);
   document.addEventListener('keyup', (e) => { if (e.shiftKey || e.key === 'Shift') offerPill(); }, true);
   document.addEventListener('selectionchange', () => { if (getSelection().isCollapsed) ui.hidePill(); });
-  document.addEventListener('scroll', () => ui.hidePill(), { capture: true, passive: true });
+
+  /* Mark and Ask buttons beside the paragraph under the mouse. */
+  let hovered = null;
+  let leaving;
+  function leaveBlock() {
+    clearTimeout(leaving);
+    leaving = hovered = null;
+    ui.hideGutter();
+  }
+  function blockAt(node) {
+    const block = node.closest?.(BLOCK);
+    if (!block || block.closest(A.SKIP) || !block.textContent.trim()) return null;
+    if (!scroller?.isConnected || scroller === document.scrollingElement) scroller = chatScroller();
+    return scroller.contains(block) ? block : null;
+  }
+  document.addEventListener('mousemove', (e) => {
+    if (e.target === ui.host) { clearTimeout(leaving); leaving = null; return; }
+    const block = e.buttons || !getSelection().isCollapsed ? null : blockAt(e.target);
+    if (!block) {
+      // Leave time to cross the gap to the buttons.
+      if (hovered) leaving ||= setTimeout(leaveBlock, 400);
+      return;
+    }
+    clearTimeout(leaving);
+    leaving = null;
+    if (block === hovered) return;
+    hovered = block;
+    // Line up with the outside of a list or table, not the item inside it.
+    let edge = block;
+    for (let n = block; n && n !== scroller; n = n.parentElement) if (n.matches('ul, ol, table, blockquote')) edge = n;
+    const line = rangeOf(block).getClientRects()[0] || block.getBoundingClientRect();
+    ui.syncTheme();
+    ui.showGutter(edge.getBoundingClientRect().left, line.top + line.height / 2, boxOf(scroller).left);
+  }, { passive: true });
+
+  let painting = false;
+  document.addEventListener('scroll', (e) => {
+    ui.hidePill();
+    if (hovered) leaveBlock();
+    if (painting || (e.target !== scroller && e.target !== document)) return;
+    painting = true;
+    requestAnimationFrame(() => { painting = false; ui.view(...viewOf(scroller || document.scrollingElement)); });
+  }, { capture: true, passive: true });
+  window.addEventListener('resize', () => { leaveBlock(); drawRail(); });
 
   // e.code, because Option+M types "µ" on a Mac.
   window.addEventListener('keydown', (e) => {
@@ -404,7 +726,8 @@
     else if (addMark()) { ui.hidePill(); ui.toast('Marked.', null, 1500); }
   }, true);
   for (const type of ['wheel', 'touchmove']) {
-    window.addEventListener(type, () => {
+    window.addEventListener(type, (e) => {
+      if (!e.isTrusted) return; // that was letGo
       // Trackpads keep sending wheel events for a moment after you lift off; that isn't a cancel.
       if (Date.now() - tripStart > 1200) trip++;
     }, { capture: true, passive: true });
@@ -414,7 +737,7 @@
   new MutationObserver(() => {
     if (!host().isConnected) document.documentElement.append(host());
     if (!marks.length || pending) return;
-    pending = setTimeout(() => { pending = null; refreshRanges(); }, 700);
+    pending = setTimeout(() => { pending = null; refreshRanges(); drawRail(); }, 700);
   }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
   function host() { return ui.host; }
 
@@ -422,41 +745,56 @@
     const at = path;
     const saved = (await read(keyFor(at))) || [];
     if (at !== path) return;
-    marks = saved;
+    // By id, because 1.0.2 could save the same mark twice.
+    marks = [...new Map([...saved, ...marks].map((m) => [m.id, m])).values()];
     render();
   }
 
   /** These are single-page apps, so opening another chat is just a URL change. */
   async function onNavigate() {
-    const from = path;
-    const carried = marks;
+    // A brand-new chat gets its real URL after the first message. Bring its marks along.
+    const carried = CONVERSATION.test(path) ? [] : marks;
     lastVisited = null;
     path = location.pathname;
     trip++;
     ui.hidePill();
     ui.hideToast();
-    // A brand-new chat gets its real URL after the first message. Bring its marks along.
-    if (carried.length && !CONVERSATION.test(from) && CONVERSATION.test(path)) {
-      const at = path;
-      await sleep(1200);
-      if (at !== path) return;
-      const saved = (await read(keyFor(at))) || [];
-      const index = A.buildIndex();
-      const added = marks.filter((m) => A.locate(m.anchor, index));
-      marks = [...saved, ...added];
-      return added.length ? commit() : render();
-    }
-    marks = [];
+    marks = carried;
+    undecided = new Set(carried.map((m) => m.id));
     render();
     await load();
+    if (undecided.size) await settle();
+  }
+
+  /**
+   * Did the new chat get its URL, or did you open a different chat? If any carried mark's text is
+   * here it's the same chat, so keep them all: the rest may just not be rendered yet.
+   */
+  async function settle() {
+    const at = path;
+    const giveUp = Date.now() + 10000;
+    await sleep(1200); // let the previous page's text go away first
+    while (at === path && undecided.size) {
+      const index = A.buildIndex();
+      if (marks.some((m) => undecided.has(m.id) && A.locate(m.anchor, index))) {
+        undecided.clear();
+        return commit();
+      }
+      if (Date.now() > giveUp) {
+        marks = saveable();
+        undecided.clear();
+        return render();
+      }
+      await sleep(500);
+    }
   }
   setInterval(() => { if (location.pathname !== path) onNavigate(); }, 400);
 
   // Same chat open in two tabs.
   chrome.storage.onChanged.addListener((changes) => {
     const c = changes[keyFor(path)];
-    if (!c || JSON.stringify(c.newValue || []) === JSON.stringify(marks)) return;
-    marks = c.newValue || [];
+    if (!c || JSON.stringify(c.newValue || []) === JSON.stringify(saveable())) return;
+    marks = [...marks.filter((m) => undecided.has(m.id)), ...(c.newValue || [])];
     render();
   });
 

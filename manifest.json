@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Backtrack for AI chats",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Bookmarks for ChatGPT, Claude and Gemini. Save your place in a long chat, ask a follow-up, then jump straight back to that line.",
   "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },
   "permissions": ["storage"],

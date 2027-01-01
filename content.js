@@ -11,15 +11,22 @@
   // Claude gives messages no id, but labels each one "Message 5 of 34".
   const NUMBERED = '[role="article"][aria-label], article[aria-label]';
   const CONVERSATION = /\/(?:c|chat|app|gem\/[\w-]+)\/[\w-]{8,}/;
+  const SITES = { 'chatgpt.com': 'ChatGPT', 'claude.ai': 'Claude', 'gemini.google.com': 'Gemini' };
+  const SIGN_IN = /^\/(login|auth|signin)/;
   const BLOCK = 'p, li, pre, blockquote, td, th, h1, h2, h3, h4, h5, h6';
   const MEDIA = 'img, svg, canvas, video, iframe';
   const READ_LINE = 0.3; // marks land 30% down the screen
 
-  let marks = []; // oldest first: { id, parent, title, label, anchor, spot, visited }. Only the user removes them.
+  let marks = []; // oldest first: { id, parent, title, label, anchor, spot, at, visited }. Only the user removes them.
   let undecided = new Set(); // ids of marks carried over from a new chat, until we know they belong to this one
   let lastVisited = null; // id of the mark you were last taken to
   let path = location.pathname;
   let panelOpen = false;
+  let allTab = false; // is the list showing every chat, or just this one?
+  let allOpen = false; // the list, in a chat without marks. Not remembered: it only opens when you ask.
+  const saved = new Map(); // storage key -> marks, for every chat
+  const names = new Map(); // storage key -> chat name, for every chat with marks
+  let nameAfter = 0; // until then, the page may still have the previous chat's title
   let trip = 0; // bumped to cancel a jump in progress
   let tripStart = 0;
   const ranges = new Map(); // mark id -> live Range
@@ -37,14 +44,40 @@
   function write(k, v) {
     // Throws once the extension is reloaded under an open tab; the page just needs a refresh.
     try {
-      if (v && v.length !== 0) chrome.storage.local.set({ [k]: v });
-      else chrome.storage.local.remove(k);
+      return v && v.length !== 0 ? chrome.storage.local.set({ [k]: v }) : chrome.storage.local.remove(k);
     } catch { ui.toast('Backtrack was updated. Refresh this page to keep saving marks.'); }
   }
   const saveable = () => marks.filter((m) => !undecided.has(m.id));
   function commit() {
     if (CONVERSATION.test(path)) write(keyFor(path), saveable());
+    saveName();
     render();
+  }
+
+  /** What this chat is called, or null if the site hasn't said. */
+  function chatName() {
+    const tidy = (s) => s.replace(/\s+/g, ' ').trim().replace(/^ChatGPT\s*[-–—|]\s*|\s*[-–—|]\s*(ChatGPT|Claude(\.ai)?|(Google )?Gemini)$/gi, '');
+    const isName = (s) => !!s && !/^(chatgpt|claude(\.ai)?|(google )?gemini|new chat|untitled)$/i.test(s);
+    const title = tidy(document.title);
+    if (isName(title)) return title.slice(0, 120);
+    // Otherwise, the link to this chat in the sidebar.
+    const link = [...document.querySelectorAll('a[href]')].find((a) => a.pathname === path && a.host === location.host && isName(tidy(a.textContent)));
+    return link ? tidy(link.textContent).slice(0, 120) : null;
+  }
+  function saveName() {
+    const k = keyFor(path);
+    if (!CONVERSATION.test(path) || path !== location.pathname || undecided.size || Date.now() < nameAfter) return;
+    if (!marks.length) { if (names.has(k)) write(`bt-chat:${k}`); return; }
+    const name = chatName();
+    if (name && name !== names.get(k)) { names.set(k, name); write(`bt-chat:${k}`, name); }
+  }
+
+  /** Keep `saved` and `names` in step with storage. */
+  function noteChange(k, v) {
+    const [map, key] = k.startsWith('bt:') ? [saved, k] : k.startsWith('bt-chat:') ? [names, k.slice(8)] : [];
+    if (!map) return false;
+    if (v?.length) map.set(key, v); else map.delete(key);
+    return true;
   }
 
   /* ---------- drawing ---------- */
@@ -66,8 +99,27 @@
   function render() {
     refreshRanges();
     ui.syncTheme();
-    ui.render(treeRows(), nextBack(), panelOpen);
+    drawList();
     drawRail();
+  }
+  function drawList() {
+    ui.render({ rows: treeRows(), next: nextBack(), open: marks.length ? panelOpen : allOpen, all: allTab, chats: allChats() });
+  }
+
+  /** Every chat with marks: this one first, then the most recently marked. */
+  function allChats() {
+    if (SIGN_IN.test(path)) return [];
+    const mine = keyFor(path);
+    const chats = [...saved].filter(([k]) => k !== mine).reverse().map(([k, list]) => {
+      const where = k.slice(3);
+      const host = where.slice(0, where.indexOf('/'));
+      return {
+        key: k, marks: list, name: names.get(k), site: SITES[host] || host, at: Math.max(...list.map((m) => m.at || 0)),
+        url: (host === location.host ? location.origin : `https://${host}`) + where.slice(host.length),
+      };
+    }).sort((a, b) => b.at - a.at);
+    if (marks.length) chats.unshift({ key: mine, here: true, marks, name: names.get(mine), site: SITES[location.host] || location.host });
+    return chats;
   }
 
   const viewOf = (el) => [el.scrollTop / el.scrollHeight, (el.scrollTop + el.clientHeight) / el.scrollHeight];
@@ -269,7 +321,7 @@
     const same = marks.find((m) => ['exact', 'prefix', 'suffix'].every((k) => m.anchor[k] === anchor[k]));
     if (same) return same;
     const spot = spotOf(range);
-    const mark = { id: crypto.randomUUID(), parent: findParent(range, spot), title: titleOf(range), label, anchor, spot };
+    const mark = { id: crypto.randomUUID(), parent: findParent(range, spot), title: titleOf(range), label, anchor, spot, at: Date.now() };
     marks = [...marks, mark];
     commit();
     return mark;
@@ -677,6 +729,52 @@
     return true;
   }
 
+  /** Open another chat at a mark. That page picks the note up in `load`. */
+  async function openAt(chat, id, e) {
+    if (e.type === 'auxclick' && e.button !== 1) return;
+    const note = write(`bt-go:${chat.key}`, { id, at: Date.now() });
+    // With a modifier or the middle button, the browser opens the link in a new tab by itself.
+    if (!note || e.type === 'auxclick' || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    await note;
+    location.assign(chat.url);
+  }
+
+  const gone = () => ui.toast("That chat didn't open. It may have been deleted, or belong to another account.", null, 8000);
+
+  /** You came here from another chat's list: wait for this chat to load, then go to the mark. */
+  async function arrive(id) {
+    const me = ++trip;
+    const at = path;
+    let start = Date.now();
+    let since = start;
+    let height = -1;
+    ui.toast('Opening your mark…', null, 120000);
+    while (me === trip && at === location.pathname) {
+      const now = Date.now();
+      if (document.hidden) start = since = now; // opened in a background tab
+      const loaded = document.querySelector(USER_MESSAGE) || numbered().length || find(byId(id));
+      const was = height;
+      height = loaded ? chatScroller().scrollHeight : -1;
+      if (height !== was) since = now;
+      if (loaded && (now - since > 400 || now - start > 8000)) { ui.hideToast(); return goTo(id); }
+      if (!loaded && now - start > 20000) return gone();
+      await sleep(100);
+    }
+    ui.hideToast();
+    if (CONVERSATION.test(location.pathname) || SIGN_IN.test(location.pathname)) return;
+    await sleep(900); // after onNavigate has tidied up
+    gone();
+  }
+
+  /** Remove a mark from a chat that isn't open. Returns an undo. */
+  function removeFrom(chat, id) {
+    const parent = chat.marks.find((m) => m.id === id)?.parent ?? null;
+    write(chat.key, chat.marks.filter((m) => m.id !== id).map((m) => (m.parent === id ? { ...m, parent } : m)));
+    if (chat.marks.length === 1) write(`bt-chat:${chat.key}`);
+    return () => { write(chat.key, chat.marks); if (chat.name) write(`bt-chat:${chat.key}`, chat.name); };
+  }
+
   let going = null; // the Back still on its way: { putBack }
   async function goBack() {
     const mark = nextBack();
@@ -730,6 +828,9 @@
     markHovered: () => { if (hovered?.isConnected) addMark(rangeOf(hovered)); leaveBlock(); },
     back: goBack,
     go: goTo,
+    open: openAt,
+    removeFrom: (chat, id) => ui.toast('Mark removed.', { label: 'Undo', run: removeFrom(chat, id) }),
+    tab: (all) => { allTab = all; drawList(); },
     remove: (id) => ui.toast('Mark removed.', { label: 'Undo', run: removeMark(id) }),
     clear: () => {
       const before = marks;
@@ -738,7 +839,10 @@
       commit();
       ui.toast('All marks removed.', { label: 'Undo', run: () => { if (path === was) { marks = before; commit(); } } });
     },
-    toggle: () => { panelOpen = !panelOpen; write('bt-ui', { panelOpen }); render(); },
+    toggle: () => {
+      if (marks.length) { panelOpen = !panelOpen; write('bt-ui', { panelOpen }); } else allOpen = !allOpen;
+      render();
+    },
   });
 
   const offerPill = () => setTimeout(() => {
@@ -822,17 +926,22 @@
   new MutationObserver(() => {
     if (!host().isConnected) document.documentElement.append(host());
     if (!marks.length || pending) return;
-    pending = setTimeout(() => { pending = null; refreshRanges(); drawRail(); }, 700);
+    pending = setTimeout(() => { pending = null; refreshRanges(); drawRail(); saveName(); }, 700);
   }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
   function host() { return ui.host; }
 
   async function load() {
     const at = path;
-    const saved = (await read(keyFor(at))) || [];
+    const stored = (await read(keyFor(at))) || [];
     if (at !== path) return;
     // By id, because 1.0.2 could save the same mark twice.
-    marks = [...new Map([...saved, ...marks].map((m) => [m.id, m])).values()];
+    marks = [...new Map([...stored, ...marks].map((m) => [m.id, m])).values()];
     render();
+    const note = `bt-go:${keyFor(at)}`;
+    const go = await read(note);
+    if (!go) return;
+    write(note);
+    if (at === path && byId(go.id) && Date.now() - go.at < 300000) arrive(go.id);
   }
 
   /** These are single-page apps, so opening another chat is just a URL change. */
@@ -840,6 +949,9 @@
     // A brand-new chat gets its real URL after the first message. Bring its marks along.
     const carried = CONVERSATION.test(path) ? [] : marks;
     lastVisited = null;
+    allOpen = allTab = false;
+    nameAfter = Date.now() + 2500;
+    setTimeout(saveName, 2600);
     path = location.pathname;
     trip++;
     ui.hidePill();
@@ -875,8 +987,9 @@
   }
   setInterval(() => { if (location.pathname !== path) onNavigate(); }, 400);
 
-  // Same chat open in two tabs.
   chrome.storage.onChanged.addListener((changes) => {
+    if (Object.entries(changes).map(([k, c]) => noteChange(k, c.newValue)).includes(true)) drawList();
+    // Same chat open in two tabs.
     const c = changes[keyFor(path)];
     if (!c || JSON.stringify(c.newValue || []) === JSON.stringify(saveable())) return;
     marks = [...marks.filter((m) => undecided.has(m.id)), ...(c.newValue || [])];
@@ -884,5 +997,17 @@
   });
 
   document.documentElement.append(ui.host);
-  read('bt-ui').then((s) => { panelOpen = !!s?.panelOpen; load(); });
+  (async () => {
+    let all = {};
+    try { all = await chrome.storage.local.get(null); } catch { /* extension reloaded */ }
+    for (const [k, v] of Object.entries(all)) noteChange(k, v);
+    panelOpen = !!(await read('bt-ui'))?.panelOpen;
+    await load();
+    saveName();
+    // A deleted chat can send you to the home page before we get to look for its mark.
+    const lost = Object.keys(all).filter((k) => k.startsWith(`bt-go:bt:${location.host}/`) && Date.now() - all[k].at < 15000);
+    if (!lost.length || CONVERSATION.test(path) || SIGN_IN.test(path)) return;
+    lost.forEach((k) => write(k));
+    gone();
+  })();
 })();

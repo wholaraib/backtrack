@@ -21,12 +21,14 @@ Bookmarks for your AI chats. Save any line in a long conversation, ask your foll
 | **Back to …** (Alt/Option+B) | Goes to the mark it names. Press again for the one before it |
 | **Return**, after going back | Puts you back where you were |
 | Click the number beside **Back** | Opens the list of marks |
+| **All chats** in that list | Shows your marks from every chat, on all three sites. Click one to open its chat at that line; Cmd/Ctrl-click opens it in a new tab |
+| Type in **Search your marks** | Finds marks by chat name, section title or text |
 | Click a mark in the list, or its marker beside the scrollbar | Goes there |
 | Click ✕ next to a mark, or **Clear all** | Removes it. Marks are never removed any other way |
 
-A solid marker is a mark you haven't gone back to yet; a hollow one is a mark you have. The buttons beside paragraphs hide when the window is too narrow to fit them.
+A solid marker is a mark you haven't gone back to yet; a hollow one is a mark you have. The buttons beside paragraphs hide when the window is too narrow to fit them. In a chat without marks, a small **All chats** button opens the list.
 
-Marks are saved per chat in your browser (`chrome.storage.local`). Nothing is sent anywhere.
+Marks and the names of the chats they're in are saved in your browser (`chrome.storage.local`). Nothing is sent anywhere, and they don't sync to your other computers.
 
 ## Code
 

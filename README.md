@@ -29,7 +29,7 @@ Backtrack is a free Chrome extension that adds bookmarks to your ChatGPT, Claude
 
 A solid marker is a mark you haven't gone back to yet; a hollow one is a mark you have. The buttons beside paragraphs hide when the window is too narrow to fit them. In a chat without marks, a small **All chats** button opens the list.
 
-Marks and the names of the chats they're in are saved in your browser (`chrome.storage.local`). Nothing is sent anywhere, and they don't sync to your other computers.
+Marks and the names of the chats they're in are saved in your browser (`chrome.storage.local`). Nothing is sent anywhere, and they don't sync to your other computers. See the [privacy policy](PRIVACY.md).
 
 ## Code
 

@@ -4,7 +4,11 @@ Backtrack is a free Chrome extension that adds bookmarks to your ChatGPT, Claude
 
 ## Install (Chrome, Edge, Brave, Arc)
 
-1. Unzip this folder somewhere permanent.
+**[Add Backtrack from the Chrome Web Store](https://chromewebstore.google.com/detail/backtrack-for-ai-chats/gklailngghplkdeligcaialfijlckpld)**, then refresh any chat tabs that were already open.
+
+To run it from the source code instead:
+
+1. Download this repo and keep the folder somewhere permanent.
 2. Open `chrome://extensions` and turn on **Developer mode**.
 3. Click **Load unpacked** and choose the `backtrack` folder.
 4. Refresh any chat tabs that were already open.
